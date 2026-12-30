@@ -47,6 +47,8 @@ def test_workflows_have_required_sections() -> None:
     assert "link_shared_env" in script
     assert "sanitize_and_validate_env" in script
     assert "resolve_run_owner" in script
+    assert 'chown -R "${RUN_USER}:${RUN_GROUP}" "$@"' in script
+    assert 'chown "$@" "${RUN_USER}:${RUN_GROUP}"' not in script
     assert "--force-reinstall" in script
     assert "--no-cache-dir" in script
     assert "build_sha" in script

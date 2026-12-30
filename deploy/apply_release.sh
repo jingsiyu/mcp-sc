@@ -58,7 +58,15 @@ apply_owner() {
   if [ "$(id -u)" -ne 0 ] || [ -z "${RUN_USER}" ]; then
     return 0
   fi
-  chown "$@" "${RUN_USER}:${RUN_GROUP}"
+  if [ "${1:-}" = "-R" ]; then
+    shift
+    chown -R "${RUN_USER}:${RUN_GROUP}" "$@"
+  elif [ "${1:-}" = "-h" ]; then
+    shift
+    chown -h "${RUN_USER}:${RUN_GROUP}" "$@"
+  else
+    chown "${RUN_USER}:${RUN_GROUP}" "$@"
+  fi
 }
 
 link_shared_env() {
