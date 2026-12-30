@@ -8,6 +8,7 @@ from mcp_sc.client.ruoyi_params import (
     normalize_pagination,
     tans_params,
     validate_date_str,
+    validate_path_segment,
     validate_year_month_or_date,
 )
 
@@ -80,3 +81,10 @@ def test_normalize_pagination() -> None:
     assert normalize_pagination(0, 999, default_size=10, max_size=50) == (1, 50)
     assert normalize_pagination(None, None, default_size=10, max_size=50) == (1, 10)
     assert normalize_pagination(2, -5, default_size=10, max_size=50) == (2, 1)
+
+
+def test_validate_path_segment() -> None:
+    assert validate_path_segment("PO-2026_01.a:b", "order_id") == "PO-2026_01.a:b"
+    for bad in ("", "  ", "../delete/1", "a/b", "a\\b", "1?x=1", "1#frag", "1%2f2", "a b", ".."):
+        with pytest.raises(ParamValidationError):
+            validate_path_segment(bad, "record_id")

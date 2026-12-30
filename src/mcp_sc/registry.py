@@ -20,6 +20,7 @@ from mcp_sc.middleware.auth import AuthError, AuthService, UserContext
 from mcp_sc.middleware.cache import UserScopedTTLCache
 from mcp_sc.middleware.guard import (
     RateLimitExceededError,
+    SecurityPolicyError,
     SlidingWindowRateLimiter,
     validate_tool_registration,
     validate_write_tool_pairs,
@@ -96,6 +97,7 @@ async def execute_read_tool(
     agent_id = "unknown"
     upstream_code: int | str | None = None
     result_status = "error"
+    cache_hit = False
 
     try:
         token, user_ctx = await services.auth.authenticate(
@@ -124,6 +126,7 @@ async def execute_read_tool(
         result = await action(token, user_ctx, trace_id)
         upstream_code = 200 if result.get("ok") else (result.get("error") or {}).get("code")
         result_status = "ok" if result.get("ok") else "error"
+        cache_hit = bool(result.get("ok") and (result.get("meta") or {}).get("cache_hit") is True)
         return result
     except AuthError as exc:
         upstream_code = exc.code
@@ -146,6 +149,15 @@ async def execute_read_tool(
             str(exc),
             retryable=False,
             hint="请核对入参格式（日期统一 YYYY-MM-DD，分页为正整数）。",
+        )
+    except SecurityPolicyError as exc:
+        upstream_code = "FORBIDDEN"
+        result_status = "security_blocked"
+        return build_error_envelope(
+            "FORBIDDEN",
+            str(exc),
+            retryable=False,
+            hint="请求路径命中安全策略黑名单，已被拦截。",
         )
     except UpstreamError as exc:
         upstream_code = exc.upstream_code or exc.code
@@ -178,6 +190,7 @@ async def execute_read_tool(
             upstream_code=upstream_code,
             result_status=result_status,
             duration_ms=elapsed_ms,
+            cache_hit=cache_hit,
         )
 
 

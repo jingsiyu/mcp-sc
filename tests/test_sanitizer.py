@@ -94,3 +94,42 @@ def test_detail_and_error_envelopes() -> None:
     assert err["data"] is None
     assert err["error"]["code"] == "AUTH_EXPIRED"
     assert err["error"]["retryable"] is False
+
+
+def test_sanitize_strips_create_time2_masks_amount_and_truncates_text() -> None:
+    raw = {
+        "createTime": "2026-12-29 10:00:00",
+        "createTime2": "2026-12-29",
+        "amount": 256.8,
+        "saleDeptName": "部" * 350,
+    }
+    cleaned = sanitize_value(raw, mask_price=True, mask_phone=True)
+    assert cleaned["createTime"] == "2026-12-29 10:00:00"
+    assert "createTime2" not in cleaned
+    assert cleaned["amount"] == "***"
+    assert cleaned["saleDeptName"].endswith("...[truncated]")
+    assert len(cleaned["saleDeptName"]) < 350
+
+
+def test_list_envelope_exclude_fields_only_applies_to_top_level_items() -> None:
+    items = [
+        {
+            "id": 1,
+            "name": "土豆",
+            "mnemonicCode": "TD",
+            "createTime": "2026-12-29",
+            "nested": {"mnemonicCode": "KEEP_ME", "label": "ok"},
+        }
+    ]
+    env = build_list_envelope(
+        items,
+        page=1,
+        page_size=10,
+        total=1,
+        exclude_fields=("mnemonicCode", "createTime"),
+    )
+    row = env["items"][0]
+    assert row["id"] == 1 and row["name"] == "土豆"
+    assert "mnemonicCode" not in row
+    assert "createTime" not in row
+    assert row["nested"]["mnemonicCode"] == "KEEP_ME"

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import posixpath
 import re
 import time
 from collections import defaultdict, deque
@@ -64,17 +65,47 @@ class ToolSpecLike(Protocol):
     upstream_paths: tuple[str, ...]
 
 
-def validate_path_allowed(path: str) -> None:
-    """校验单个上游路径未命中黑名单及危险模式。"""
-    normalized = "/" + path.strip().lstrip("/")
+_READONLY_DICT_PATH_RE = re.compile(r"^/system/dict/data/type/[a-zA-Z0-9_:-]{1,64}$")
+
+
+def _check_path_rules(normalized: str) -> None:
     for forbidden in FORBIDDEN_EXACT_PREFIXES:
         if normalized == forbidden or normalized.startswith(forbidden + "/"):
             raise SecurityPolicyError(f"路径命中显式黑名单: {normalized} (规则: {forbidden})")
+    # 只读字典查询路径的 dict_type 可能含 audit/cancel 等业务词（如 transfer_audit_state）
+    if _READONLY_DICT_PATH_RE.match(normalized):
+        return
     match = DANGEROUS_PATH_PATTERN.search(normalized)
     if match:
         raise SecurityPolicyError(
             f"路径包含危险操作关键字 '{match.group(1)}': {normalized}"
         )
+
+
+def validate_path_allowed(path: str) -> None:
+    """校验单个上游路径未命中黑名单及危险模式，并阻断路径穿越/注入。"""
+    raw = path.strip()
+    if (
+        "\\" in raw
+        or "?" in raw
+        or "#" in raw
+        or "\x00" in raw
+        or "%" in raw
+    ):
+        raise SecurityPolicyError(f"路径包含非法字符: {raw}")
+
+    normalized = "/" + raw.lstrip("/")
+    segments = normalized.split("/")
+    if ".." in segments:
+        raise SecurityPolicyError(f"路径包含非法穿越段 '..': {normalized}")
+
+    resolved = posixpath.normpath(normalized)
+    if not resolved.startswith("/"):
+        resolved = "/" + resolved
+
+    _check_path_rules(normalized)
+    if resolved != normalized:
+        _check_path_rules(resolved)
 
 
 def validate_tool_registration(spec: ToolSpecLike) -> None:
@@ -124,19 +155,44 @@ def validate_write_tool_pairs(specs: Iterable[ToolSpecLike]) -> None:
 
 
 class SlidingWindowRateLimiter:
-    """按 (agent_id, user_name) 维度的内存滑动窗口限流器。"""
+    """按 (agent_id, user_name) 维度的有界内存滑动窗口限流器。"""
 
-    def __init__(self, max_per_minute: int = 60, window_seconds: float = 60.0) -> None:
+    def __init__(
+        self,
+        max_per_minute: int = 60,
+        window_seconds: float = 60.0,
+        max_buckets: int = 4096,
+    ) -> None:
         self._max_requests = max_per_minute
         self._window_seconds = window_seconds
+        self._max_buckets = max(1, int(max_buckets))
         self._buckets: dict[tuple[str, str], deque[float]] = defaultdict(deque)
         self._lock = Lock()
+
+    def _prune_buckets(self, cutoff: float) -> None:
+        empty_keys = []
+        for bkey, bucket in self._buckets.items():
+            while bucket and bucket[0] <= cutoff:
+                bucket.popleft()
+            if not bucket:
+                empty_keys.append(bkey)
+        for bkey in empty_keys:
+            self._buckets.pop(bkey, None)
+
+        while len(self._buckets) > self._max_buckets:
+            oldest_key = min(
+                self._buckets,
+                key=lambda k: self._buckets[k][-1] if self._buckets[k] else float("-inf"),
+            )
+            self._buckets.pop(oldest_key, None)
 
     def check_and_consume(self, agent_id: str, user_name: str) -> None:
         key = (agent_id or "unknown", user_name or "anonymous")
         now = time.monotonic()
         cutoff = now - self._window_seconds
         with self._lock:
+            if key not in self._buckets and len(self._buckets) >= self._max_buckets:
+                self._prune_buckets(cutoff)
             bucket = self._buckets[key]
             while bucket and bucket[0] <= cutoff:
                 bucket.popleft()

@@ -7,12 +7,15 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping
-from datetime import date
+from datetime import date, timedelta, timezone
 from typing import Any, Literal
 from urllib.parse import quote
 
+CST = timezone(timedelta(hours=8))
+
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _YEAR_MONTH_RE = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
+_PATH_SEGMENT_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
 
 
 class ParamValidationError(ValueError):
@@ -50,6 +53,16 @@ def tans_params(params: Mapping[str, Any] | None) -> str:
             encoded_val = quote(str(value), safe="")
             parts.append(f"{encoded_key}={encoded_val}")
     return "&".join(parts)
+
+
+def validate_path_segment(value: str, field_name: str = "id") -> str:
+    """严格校验动态 URL 路径段，严禁路径穿越或分隔符注入。"""
+    cleaned = value.strip()
+    if not cleaned or ".." in cleaned or not _PATH_SEGMENT_RE.match(cleaned):
+        raise ParamValidationError(
+            f"{field_name} 包含非法字符，仅允许字母、数字及 _ . : -"
+        )
+    return cleaned
 
 
 def validate_date_str(value: str, field_name: str = "date") -> str:

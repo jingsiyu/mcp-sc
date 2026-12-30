@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Mapping
+from typing import Any
 
 from mcp.server.mcpserver import Context, MCPServer
 
@@ -93,7 +95,102 @@ DOMAIN_SCHEMA_DOC = {
 }
 
 
-def register_resources(server: MCPServer, services: RuntimeServices) -> None:
+async def get_dict_label_map(
+    services: RuntimeServices,
+    token: str,
+    token_hash: str,
+    dict_type: str,
+    *,
+    trace_id: str | None = None,
+) -> dict[str, str]:
+    """按用户隔离缓存获取 RuoYi 字典 value -> label 映射，失败时静默降级返回空字典。"""
+    cleaned = dict_type.strip()
+    if not cleaned or not _DICT_TYPE_RE.match(cleaned):
+        return {}
+    cache_key = f"dict:{cleaned}"
+    raw_data = services.hot_cache.get(token_hash, cache_key)
+    if raw_data is None:
+        try:
+            body = await services.client.get_json(
+                f"/system/dict/data/type/{cleaned}",
+                token,
+                timeout_tier="detail",
+                trace_id=trace_id,
+            )
+            raw_data = body.get("data")
+            if isinstance(raw_data, list):
+                services.hot_cache.set(token_hash, cache_key, raw_data)
+        except Exception:
+            return {}
+    if not isinstance(raw_data, list):
+        return {}
+    mapping: dict[str, str] = {}
+    for entry in raw_data:
+        if not isinstance(entry, Mapping):
+            continue
+        val = entry.get("dictValue")
+        label = entry.get("dictLabel")
+        if val is not None and label is not None and str(label).strip():
+            mapping[str(val)] = str(label)
+    return mapping
+
+
+async def enrich_dict_labels(
+    services: RuntimeServices,
+    token: str,
+    token_hash: str,
+    records: Any,
+    *,
+    dict_type: str,
+    code_field: str = "status",
+    label_field: str = "statusLabel",
+    existing_label_fields: tuple[str, ...] = ("statusName",),
+    trace_id: str | None = None,
+) -> Any:
+    """为单条记录或记录列表补充字典中文标签（不原地修改输入对象，fail-open）。"""
+    skip_fields = (label_field,) + existing_label_fields
+
+    def _needs_enrich(item: Any) -> bool:
+        if not isinstance(item, Mapping):
+            return False
+        code_val = item.get(code_field)
+        if code_val is None or code_val == "":
+            return False
+        return not any(item.get(f) for f in skip_fields)
+
+    if isinstance(records, Mapping):
+        if not _needs_enrich(records):
+            return records
+        label_map = await get_dict_label_map(
+            services, token, token_hash, dict_type, trace_id=trace_id
+        )
+        label = label_map.get(str(records.get(code_field)))
+        if label:
+            return {**records, label_field: label}
+        return records
+
+    if isinstance(records, list):
+        if not records or not any(_needs_enrich(item) for item in records):
+            return records
+        label_map = await get_dict_label_map(
+            services, token, token_hash, dict_type, trace_id=trace_id
+        )
+        if not label_map:
+            return records
+        out: list[Any] = []
+        for item in records:
+            if _needs_enrich(item):
+                label = label_map.get(str(item.get(code_field)))
+                if label:
+                    out.append({**item, label_field: label})
+                    continue
+            out.append(item)
+        return out
+
+    return records
+
+
+def register_resources(server: MCPServer, services: RuntimeServices) -> int:
     @server.resource(
         "supplychain://schema/domains",
         name="supplychain_domains_schema",
@@ -129,6 +226,15 @@ def register_resources(server: MCPServer, services: RuntimeServices) -> None:
             )
         path = f"/system/dict/data/type/{cleaned}"
 
+        dict_allow_fields = (
+            "dictCode",
+            "dictLabel",
+            "dictValue",
+            "dictSort",
+            "dictType",
+            "status",
+        )
+
         async def _run(token: str, user_ctx: object, trace_id: str) -> dict[str, object]:
             token_hash = getattr(user_ctx, "token_hash", "")
             cache_key = f"dict:{cleaned}"
@@ -139,6 +245,7 @@ def register_resources(server: MCPServer, services: RuntimeServices) -> None:
                     mask_price=services.settings.scm_mask_price,
                     mask_phone=services.settings.scm_mask_phone,
                     max_response_bytes=services.settings.scm_max_response_bytes,
+                    allow_fields=dict_allow_fields,
                     extra_meta={"dict_type": cleaned, "cache_hit": True},
                 )
             body = await services.client.get_json(
@@ -151,6 +258,7 @@ def register_resources(server: MCPServer, services: RuntimeServices) -> None:
                 mask_price=services.settings.scm_mask_price,
                 mask_phone=services.settings.scm_mask_phone,
                 max_response_bytes=services.settings.scm_max_response_bytes,
+                allow_fields=dict_allow_fields,
                 extra_meta={"dict_type": cleaned, "cache_hit": False},
             )
 
@@ -163,3 +271,5 @@ def register_resources(server: MCPServer, services: RuntimeServices) -> None:
             action=_run,
         )
         return json.dumps(envelope, ensure_ascii=False)
+
+    return 2

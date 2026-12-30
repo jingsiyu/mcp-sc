@@ -7,7 +7,11 @@ from mcp_sc.config import Settings
 from mcp_sc.middleware.audit import AuditLogger
 from mcp_sc.middleware.auth import AuthService
 from mcp_sc.middleware.cache import UserScopedTTLCache
-from mcp_sc.middleware.guard import SecurityPolicyError, SlidingWindowRateLimiter
+from mcp_sc.middleware.guard import (
+    SecurityPolicyError,
+    SlidingWindowRateLimiter,
+    validate_path_allowed,
+)
 from mcp_sc.registry import RuntimeServices, ToolRegistry, ToolSpec
 from mcp_sc.server import build_default_registry
 
@@ -113,3 +117,39 @@ def test_write_tool_must_be_paired() -> None:
     )
     with pytest.raises(SecurityPolicyError):
         registry.validate_all()
+
+
+@pytest.mark.parametrize(
+    "bypass_path",
+    [
+        "/in-store/detail/../delete/1",
+        "/in-store/detail/..\\delete\\1",
+        "/in-store/detail/1?x=1",
+        "/in-store/detail/1#frag",
+        "/in-store/detail/%2e%2e/delete/1",
+    ],
+)
+def test_validate_path_allowed_blocks_traversal_and_injection(bypass_path: str) -> None:
+    with pytest.raises(SecurityPolicyError):
+        validate_path_allowed(bypass_path)
+
+
+def test_validate_path_allowed_allows_readonly_dict_with_audit_keyword() -> None:
+    validate_path_allowed("/system/dict/data/type/transfer_audit_state")
+    with pytest.raises(SecurityPolicyError):
+        validate_path_allowed("/system/dict/data/type/../delete/1")
+
+
+def test_rate_limiter_prunes_expired_buckets(monkeypatch: pytest.MonkeyPatch) -> None:
+    now = 100.0
+    monkeypatch.setattr("mcp_sc.middleware.guard.time.monotonic", lambda: now)
+    limiter = SlidingWindowRateLimiter(max_per_minute=5, window_seconds=10.0, max_buckets=3)
+    limiter.check_and_consume("a1", "u1")
+    limiter.check_and_consume("a2", "u2")
+    limiter.check_and_consume("a3", "u3")
+    assert len(limiter._buckets) == 3
+
+    now = 120.0
+    limiter.check_and_consume("a4", "u4")
+    assert len(limiter._buckets) == 1
+    assert ("a4", "u4") in limiter._buckets

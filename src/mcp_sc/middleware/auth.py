@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import time
 from collections.abc import Awaitable, Callable, Mapping
@@ -86,13 +87,16 @@ class AuthService:
         self,
         settings: Settings,
         on_evict: Callable[[str], None] | None = None,
+        max_entries: int = 1024,
     ) -> None:
         self._settings = settings
+        self._max_entries = max(1, int(max_entries))
         self._cache: dict[str, tuple[float, UserContext]] = {}
         self._evict_listeners: list[Callable[[str], None]] = []
         if on_evict is not None:
             self._evict_listeners.append(on_evict)
         self._lock = Lock()
+        self._inflight: dict[tuple[int, str], tuple[asyncio.Lock, int]] = {}
 
     def add_evict_listener(self, callback: Callable[[str], None]) -> None:
         with self._lock:
@@ -129,6 +133,35 @@ class AuthService:
         with self._lock:
             self._cache.clear()
 
+    def _get_cached_locked(self, t_hash: str, now: float, agent_id: str) -> UserContext | None:
+        entry = self._cache.get(t_hash)
+        if entry is None:
+            return None
+        if entry[0] <= now:
+            self._cache.pop(t_hash, None)
+            return None
+        cached = entry[1]
+        if cached.agent_id != agent_id:
+            return UserContext(
+                user_name=cached.user_name,
+                dept_id=cached.dept_id,
+                roles=cached.roles,
+                permissions=cached.permissions,
+                token_hash=t_hash,
+                agent_id=agent_id,
+            )
+        return cached
+
+    def _set_cached_locked(self, t_hash: str, expires_at: float, user_ctx: UserContext, now: float) -> None:
+        if len(self._cache) >= self._max_entries and t_hash not in self._cache:
+            expired = [k for k, (exp, _) in self._cache.items() if exp <= now]
+            for k in expired:
+                self._cache.pop(k, None)
+            if len(self._cache) >= self._max_entries:
+                oldest_key = min(self._cache, key=lambda k: self._cache[k][0])
+                self._cache.pop(oldest_key, None)
+        self._cache[t_hash] = (expires_at, user_ctx)
+
     async def authenticate(
         self,
         headers: Mapping[str, str] | None,
@@ -136,32 +169,53 @@ class AuthService:
     ) -> tuple[str, UserContext]:
         """校验 Token 并返回 (raw_token, UserContext)。
 
-        缓存键与值中均不保存明文 token。
+        缓存键与值中均不保存明文 token；同一事件循环内按 token_hash 做 singleflight 去重。
         """
         token, agent_id = self.resolve_token(headers)
         t_hash = hash_token(token)
         ttl = self._settings.scm_auth_cache_ttl
-        now = time.monotonic()
 
         if ttl > 0:
+            now = time.monotonic()
             with self._lock:
-                entry = self._cache.get(t_hash)
-                if entry is not None and entry[0] > now:
-                    cached = entry[1]
-                    if cached.agent_id != agent_id:
-                        return token, UserContext(
-                            user_name=cached.user_name,
-                            dept_id=cached.dept_id,
-                            roles=cached.roles,
-                            permissions=cached.permissions,
-                            token_hash=t_hash,
-                            agent_id=agent_id,
-                        )
+                cached = self._get_cached_locked(t_hash, now, agent_id)
+                if cached is not None:
                     return token, cached
 
-        payload = await fetch_user_info(token)
-        user_ctx = _parse_user_info(payload, t_hash, agent_id)
-        if ttl > 0:
+        if ttl <= 0:
+            payload = await fetch_user_info(token)
+            return token, _parse_user_info(payload, t_hash, agent_id)
+
+        loop_key = (id(asyncio.get_running_loop()), t_hash)
+        with self._lock:
+            inflight_entry = self._inflight.get(loop_key)
+            if inflight_entry is None:
+                inflight_lock = asyncio.Lock()
+                self._inflight[loop_key] = (inflight_lock, 1)
+            else:
+                inflight_lock, count = inflight_entry
+                self._inflight[loop_key] = (inflight_lock, count + 1)
+
+        try:
+            async with inflight_lock:
+                now = time.monotonic()
+                with self._lock:
+                    cached = self._get_cached_locked(t_hash, now, agent_id)
+                    if cached is not None:
+                        return token, cached
+
+                payload = await fetch_user_info(token)
+                user_ctx = _parse_user_info(payload, t_hash, agent_id)
+                write_now = time.monotonic()
+                with self._lock:
+                    self._set_cached_locked(t_hash, write_now + ttl, user_ctx, write_now)
+                return token, user_ctx
+        finally:
             with self._lock:
-                self._cache[t_hash] = (now + ttl, user_ctx)
-        return token, user_ctx
+                current = self._inflight.get(loop_key)
+                if current is not None:
+                    lock_obj, count = current
+                    if count <= 1:
+                        self._inflight.pop(loop_key, None)
+                    else:
+                        self._inflight[loop_key] = (lock_obj, count - 1)

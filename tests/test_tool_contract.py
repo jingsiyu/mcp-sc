@@ -535,3 +535,495 @@ async def test_in_out_default_7d_and_optional_totals() -> None:
     assert chk_with_total["ok"] is True
     assert check_total_route.call_count == 1
     assert chk_with_total["summary"]["totalCount"] == 5
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_path_traversal_and_invalid_params_return_envelope_and_audit(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.INFO, logger="mcp_sc.audit")
+    respx.get(f"{BASE_URL}/getInfo").mock(
+        return_value=httpx.Response(
+            200,
+            json={"code": 200, "user": {"userName": "sec_user", "deptId": 10}, "roles": []},
+        )
+    )
+    delete_route = respx.get(url__startswith=f"{BASE_URL}/in-store/delete").mock(
+        return_value=httpx.Response(200, json={"code": 200})
+    )
+    detail_route = respx.get(url__startswith=f"{BASE_URL}/in-store/detail").mock(
+        return_value=httpx.Response(200, json={"code": 200})
+    )
+
+    server = create_mcp_server(_dev_settings())
+
+    trav = (
+        await server.call_tool(
+            "search_store_in_out_records",
+            {"direction": "in", "record_id": "../delete/1"},
+        )
+    ).structured_content
+    assert trav["ok"] is False
+    assert trav["error"]["code"] == "INVALID_PARAMS"
+    assert delete_route.call_count == 0
+    assert detail_route.call_count == 0
+
+    bad_date = (
+        await server.call_tool("search_purchase_orders", {"begin_date": "2026/12/01"})
+    ).structured_content
+    assert bad_date["ok"] is False
+    assert bad_date["error"]["code"] == "INVALID_PARAMS"
+
+    bad_order_time = (
+        await server.call_tool("search_minor_purchase_orders", {"order_time": "2026-13-40"})
+    ).structured_content
+    assert bad_order_time["ok"] is False
+    assert bad_order_time["error"]["code"] == "INVALID_PARAMS"
+
+    audit_text = "\n".join(r.getMessage() for r in caplog.records if r.name == "mcp_sc.audit")
+    assert audit_text.count("invalid_params") >= 3
+
+    # 客户端运行期路径护栏兜底
+    from mcp_sc.client.http_client import SupplyChainClient
+    from mcp_sc.middleware.auth import AuthService
+    from mcp_sc.middleware.guard import SecurityPolicyError
+
+    cfg = _dev_settings()
+    client = SupplyChainClient(cfg, AuthService(cfg))
+    try:
+        with pytest.raises(SecurityPolicyError):
+            await client.get_json("/in-store/detail/../delete/1", SECRET_TOKEN)
+    finally:
+        await client.aclose()
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_auth_singleflight_and_timeout_retry_policy() -> None:
+    import asyncio
+
+    info_calls = 0
+
+    async def _slow_info(_request: httpx.Request) -> httpx.Response:
+        nonlocal info_calls
+        info_calls += 1
+        await asyncio.sleep(0.05)
+        return httpx.Response(
+            200,
+            json={"code": 200, "user": {"userName": "sf_user", "deptId": 1}, "roles": []},
+        )
+
+    respx.get(f"{BASE_URL}/getInfo").mock(side_effect=_slow_info)
+    ing_route = respx.get(url__startswith=f"{BASE_URL}/report/ingredients/list").mock(
+        return_value=httpx.Response(200, json={"code": 200, "rows": [], "total": 0})
+    )
+
+    server = create_mcp_server(_dev_settings())
+    results = await asyncio.gather(
+        *[server.call_tool("list_ingredients", {"keyword": f"菜{i}"}) for i in range(5)]
+    )
+    assert all(r.structured_content["ok"] is True for r in results)
+    assert info_calls == 1
+    assert ing_route.call_count == 5
+
+    # 超时重试策略：list/stats 不重试，detail 重试 1 次
+    list_to = respx.get(url__startswith=f"{BASE_URL}/store-warn/findByPage").mock(
+        side_effect=httpx.ReadTimeout("list timeout")
+    )
+    stats_to = respx.get(
+        url__startswith=f"{BASE_URL}/commodity/purchaseStatistics/supplierPurchase"
+    ).mock(side_effect=httpx.ReadTimeout("stats timeout"))
+    detail_to = respx.get(f"{BASE_URL}/supplier/detail/SP-TO").mock(
+        side_effect=httpx.ReadTimeout("detail timeout")
+    )
+
+    r_list = (await server.call_tool("list_inventory_warnings", {})).structured_content
+    r_stats = (
+        await server.call_tool("query_purchase_statistics", {"dimension": "supplier"})
+    ).structured_content
+    r_detail = (
+        await server.call_tool("list_suppliers", {"supplier_id": "SP-TO"})
+    ).structured_content
+    assert r_list["error"]["code"] == "UPSTREAM_TIMEOUT" and list_to.call_count == 1
+    assert r_stats["error"]["code"] == "UPSTREAM_TIMEOUT" and stats_to.call_count == 1
+    assert r_detail["error"]["code"] == "UPSTREAM_TIMEOUT" and detail_to.call_count == 2
+
+
+@respx.mock
+def test_master_data_hot_cache_isolation_and_dict_projection() -> None:
+    def _info_handler(request: httpx.Request) -> httpx.Response:
+        tok = request.headers.get("Authorization", "")
+        user = "uA" if "tokA" in tok else "uB"
+        return httpx.Response(200, json={"code": 200, "user": {"userName": user, "deptId": 1}})
+
+    respx.get(f"{BASE_URL}/getInfo").mock(side_effect=_info_handler)
+    sup_route = respx.get(url__startswith=f"{BASE_URL}/supplier/dept/list").mock(
+        return_value=httpx.Response(200, json={"code": 200, "data": [{"id": "S1", "name": "绿源"}]})
+    )
+    ing_route = respx.get(url__startswith=f"{BASE_URL}/report/ingredients/list").mock(
+        return_value=httpx.Response(200, json={"code": 200, "rows": [{"id": "I1", "name": "土豆"}], "total": 1})
+    )
+    respx.get(f"{BASE_URL}/system/dict/data/type/purchase_order_status").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "code": 200,
+                "data": [
+                    {
+                        "dictCode": 10,
+                        "dictLabel": "待审核",
+                        "dictValue": "0",
+                        "dictSort": 1,
+                        "dictType": "purchase_order_status",
+                        "status": "0",
+                        "listClass": "warning",
+                        "isDefault": "N",
+                        "default": False,
+                    }
+                ],
+            },
+        )
+    )
+
+    from mcp_sc.server import create_http_app
+    from starlette.testclient import TestClient
+
+    app = create_http_app(
+        _dev_settings(
+            scm_auth_mode="passthrough",
+            scm_static_token=None,
+            scm_hot_cache_ttl=30.0,
+            mcp_stateless_http=True,
+            mcp_json_response=True,
+        )
+    )
+    with TestClient(app, base_url="http://127.0.0.1:8000") as client:
+        def _call(name: str, args: dict, tok: str) -> dict:
+            r = client.post(
+                "/mcp",
+                headers={
+                    "Accept": "application/json, text/event-stream",
+                    "Authorization": f"Bearer {tok}",
+                },
+                json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}},
+            )
+            assert r.status_code == 200, r.text
+            return r.json()["result"]["structuredContent"]
+
+        s1 = _call("list_suppliers", {"scope": "dept"}, "tokA")
+        s2 = _call("list_suppliers", {"scope": "dept"}, "tokA")
+        s3 = _call("list_suppliers", {"scope": "dept"}, "tokB")
+        assert s1["meta"]["cache_hit"] is False
+        assert s2["meta"]["cache_hit"] is True
+        assert s3["meta"]["cache_hit"] is False
+        assert sup_route.call_count == 2
+
+        i1 = _call("list_ingredients", {"keyword": "土豆"}, "tokA")
+        i2 = _call("list_ingredients", {"keyword": "土豆"}, "tokA")
+        assert i1["meta"]["cache_hit"] is False
+        assert i2["meta"]["cache_hit"] is True
+        assert ing_route.call_count == 1
+
+        dr = client.post(
+            "/mcp",
+            headers={
+                "Accept": "application/json, text/event-stream",
+                "Authorization": "Bearer tokA",
+            },
+            json={
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "resources/read",
+                "params": {"uri": "supplychain://dict/purchase_order_status"},
+            },
+        )
+        assert dr.status_code == 200, dr.text
+        dict_payload = json.loads(dr.json()["result"]["contents"][0]["text"])
+        item = dict_payload["data"][0]
+        assert item["dictLabel"] == "待审核"
+        assert "listClass" not in item and "isDefault" not in item and "default" not in item
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_summary_and_full_detail_level_share_cache() -> None:
+    respx.get(f"{BASE_URL}/getInfo").mock(
+        return_value=httpx.Response(
+            200,
+            json={"code": 200, "user": {"userName": "lvl_user", "deptId": 1}, "roles": []},
+        )
+    )
+    ing_route = respx.get(url__startswith=f"{BASE_URL}/report/ingredients/list").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "code": 200,
+                "rows": [
+                    {
+                        "id": 1,
+                        "name": "菠菜",
+                        "code": "BC01",
+                        "categoryName": "蔬菜",
+                        "mnemonicCode": "BC",
+                        "guidePriceUpdateTime": "2026-12-01",
+                        "relationId": "R1",
+                        "unitId": "U1",
+                    }
+                ],
+                "total": 1,
+            },
+        )
+    )
+    sup_route = respx.get(url__startswith=f"{BASE_URL}/supplier/list").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "code": 200,
+                "rows": [
+                    {
+                        "id": 2,
+                        "name": "绿源",
+                        "saleDeptName": "华东大区",
+                        "saleDeptId": "1,2,3",
+                        "saleDeptStr": "1,2,3",
+                        "saleArea": "310000",
+                    }
+                ],
+                "total": 1,
+            },
+        )
+    )
+    chk_route = respx.get(url__startswith=f"{BASE_URL}/check/order/list").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "code": 200,
+                "rows": [
+                    {
+                        "id": 3,
+                        "code": "CO3",
+                        "requestId": "REQ-1",
+                        "deliveryId": "DEL-1",
+                        "purchasePayStatus": "0",
+                    }
+                ],
+                "total": 1,
+            },
+        )
+    )
+    minor_route = respx.get(
+        url__startswith=f"{BASE_URL}/commodity/offerPrice/offerPriceOrder/list"
+    ).mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "code": 200,
+                "rows": [
+                    {
+                        "orderId": "M1",
+                        "deptName": "食堂",
+                        "dataSource": "APP",
+                        "publishType": "1",
+                        "voluntarilyTakeOrdersType": "0",
+                    }
+                ],
+                "total": 1,
+            },
+        )
+    )
+
+    server = create_mcp_server(_dev_settings(scm_hot_cache_ttl=30.0))
+
+    # 食材：summary 剔除宽字段，full 复用同一缓存并保留全字段
+    i_sum = (await server.call_tool("list_ingredients", {"keyword": "菠菜"})).structured_content
+    i_full = (
+        await server.call_tool("list_ingredients", {"keyword": "菠菜", "detail_level": "full"})
+    ).structured_content
+    assert i_sum["meta"]["detail_level"] == "summary"
+    assert "mnemonicCode" not in i_sum["items"][0] and "unitId" not in i_sum["items"][0]
+    assert i_full["meta"]["cache_hit"] is True and i_full["items"][0]["mnemonicCode"] == "BC"
+    assert ing_route.call_count == 1
+
+    # 供应商：summary 剔除冗长 ID 串，full 保留并复用缓存
+    s_sum = (await server.call_tool("list_suppliers", {})).structured_content
+    s_full = (await server.call_tool("list_suppliers", {"detail_level": "full"})).structured_content
+    assert "saleDeptId" not in s_sum["items"][0] and "saleDeptStr" not in s_sum["items"][0]
+    assert s_full["meta"]["cache_hit"] is True and s_full["items"][0]["saleDeptId"] == "1,2,3"
+    assert sup_route.call_count == 1
+
+    # 验收单与零星采购
+    c_sum = (await server.call_tool("search_check_orders", {})).structured_content
+    c_full = (await server.call_tool("search_check_orders", {"detail_level": "full"})).structured_content
+    assert "requestId" not in c_sum["items"][0] and "deliveryId" not in c_sum["items"][0]
+    assert c_full["items"][0]["requestId"] == "REQ-1"
+    assert chk_route.call_count == 2
+
+    m_sum = (await server.call_tool("search_minor_purchase_orders", {})).structured_content
+    m_full = (
+        await server.call_tool("search_minor_purchase_orders", {"detail_level": "full"})
+    ).structured_content
+    assert "dataSource" not in m_sum["items"][0] and "voluntarilyTakeOrdersType" not in m_sum["items"][0]
+    assert m_full["items"][0]["dataSource"] == "APP"
+    assert minor_route.call_count == 2
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_dict_auto_enrichment_cache_and_fail_open() -> None:
+    respx.get(f"{BASE_URL}/getInfo").mock(
+        return_value=httpx.Response(
+            200,
+            json={"code": 200, "user": {"userName": "dict_user", "deptId": 1}, "roles": []},
+        )
+    )
+    respx.get(url__startswith=f"{BASE_URL}/delivery/plan/list").mock(
+        return_value=httpx.Response(
+            200, json={"code": 200, "rows": [{"code": "DP1", "status": "2"}], "total": 1}
+        )
+    )
+    deliv_dict = respx.get(f"{BASE_URL}/system/dict/data/type/sys_delivery_status").mock(
+        return_value=httpx.Response(
+            200,
+            json={"code": 200, "data": [{"dictValue": "2", "dictLabel": "配送中"}]},
+        )
+    )
+    respx.get(url__startswith=f"{BASE_URL}/store/transfer/findByPage").mock(
+        return_value=httpx.Response(
+            200, json={"code": 200, "rows": [{"code": "TR1", "auditState": "1"}], "total": 1}
+        )
+    )
+    tr_dict = respx.get(f"{BASE_URL}/system/dict/data/type/transfer_audit_state").mock(
+        return_value=httpx.Response(
+            200,
+            json={"code": 200, "data": [{"dictValue": "1", "dictLabel": "已通过"}]},
+        )
+    )
+    # 模拟采购单字典接口故障，验证 fail-open 不阻塞主查询
+    respx.get(url__startswith=f"{BASE_URL}/commodity/purchaseOrder/list").mock(
+        return_value=httpx.Response(
+            200, json={"code": 200, "rows": [{"id": "PO1", "status": "0"}], "total": 1}
+        )
+    )
+    respx.get(f"{BASE_URL}/system/dict/data/type/purchase_order_status").mock(
+        return_value=httpx.Response(500, json={"code": 500, "msg": "dict down"})
+    )
+
+    server = create_mcp_server(_dev_settings(scm_hot_cache_ttl=30.0))
+
+    d1 = (await server.call_tool("search_delivery_plans", {})).structured_content
+    d2 = (await server.call_tool("search_delivery_plans", {})).structured_content
+    assert d1["items"][0]["statusLabel"] == "配送中"
+    assert d2["items"][0]["statusLabel"] == "配送中"
+    assert deliv_dict.call_count == 1
+
+    tr = (await server.call_tool("search_store_transfers", {})).structured_content
+    assert tr["items"][0]["auditStateLabel"] == "已通过"
+    assert tr_dict.call_count == 1
+
+    po = (await server.call_tool("search_purchase_orders", {})).structured_content
+    assert po["ok"] is True
+    assert po["items"][0]["id"] == "PO1"
+    assert "statusLabel" not in po["items"][0]
+
+
+@respx.mock
+def test_audit_slow_query_and_health_metrics(caplog: pytest.LogCaptureFixture) -> None:
+    import logging as _logging
+
+    caplog.set_level(_logging.INFO, logger="mcp_sc.audit")
+    from mcp_sc.middleware.audit import AuditLogger
+    from mcp_sc.server import create_http_app
+    from starlette.testclient import TestClient
+
+    audit = AuditLogger(slow_threshold_ms=50.0)
+    rec = audit.log_call(
+        trace_id="t1",
+        agent_id="a1",
+        user_name="u1",
+        dept_id=1,
+        tool_name="list_suppliers",
+        params={"scope": "dept"},
+        upstream_path="/supplier/dept/list",
+        upstream_code=200,
+        result_status="ok",
+        duration_ms=120.5,
+        cache_hit=False,
+    )
+    audit.log_call(
+        trace_id="t2",
+        agent_id="a1",
+        user_name="u1",
+        dept_id=1,
+        tool_name="list_suppliers",
+        params={"scope": "dept"},
+        upstream_path="/supplier/dept/list",
+        upstream_code=200,
+        result_status="ok",
+        duration_ms=5.0,
+        cache_hit=True,
+    )
+    assert rec["slow_query"] is True
+    snap = audit.snapshot_metrics()
+    assert snap["total_calls"] == 2
+    assert snap["slow_calls"] == 1
+    assert snap["cache_hits"] == 1
+    assert snap["cache_hit_rate"] == 0.5
+
+    respx.get(f"{BASE_URL}/getInfo").mock(
+        return_value=httpx.Response(200, json={"code": 200, "user": {"userName": "h_user", "deptId": 1}})
+    )
+    respx.get(f"{BASE_URL}/store/allStoreList").mock(
+        return_value=httpx.Response(200, json={"code": 200, "data": [{"storeId": "S1"}]})
+    )
+    app = create_http_app(
+        _dev_settings(
+            scm_auth_mode="passthrough",
+            scm_static_token=None,
+            scm_hot_cache_ttl=30.0,
+            mcp_stateless_http=True,
+            mcp_json_response=True,
+        )
+    )
+    with TestClient(app, base_url="http://127.0.0.1:8000") as client:
+        for _ in range(2):
+            r = client.post(
+                "/mcp",
+                headers={
+                    "Accept": "application/json, text/event-stream",
+                    "Authorization": "Bearer htok",
+                },
+                json={
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "tools/call",
+                    "params": {"name": "list_warehouses_and_depts", "arguments": {"kind": "warehouse"}},
+                },
+            )
+            assert r.status_code == 200
+        h = client.get("/health").json()
+        assert "metrics" in h
+        assert h["metrics"]["total_calls"] == 2
+        assert h["metrics"]["cache_hits"] == 1
+        assert h["metrics"]["cache_hit_rate"] == 0.5
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_minor_purchase_orders_uses_30s_stats_timeout_tier() -> None:
+    respx.get(f"{BASE_URL}/getInfo").mock(
+        return_value=httpx.Response(
+            200,
+            json={"code": 200, "user": {"userName": "minor_to_user", "deptId": 1}, "roles": []},
+        )
+    )
+    minor_to = respx.get(
+        url__startswith=f"{BASE_URL}/commodity/offerPrice/offerPriceOrder/list"
+    ).mock(side_effect=httpx.ReadTimeout("slow minor orders"))
+
+    server = create_mcp_server(_dev_settings())
+    res = (await server.call_tool("search_minor_purchase_orders", {})).structured_content
+    assert res["ok"] is False
+    assert res["error"]["code"] == "UPSTREAM_TIMEOUT"
+    assert ">30.0s" in res["error"]["message"]
+    assert minor_to.call_count == 1

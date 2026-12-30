@@ -5,10 +5,12 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Iterable, Mapping, Sequence
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 from typing import Any
 
-_CST = timezone(timedelta(hours=8))
+from mcp_sc.client.ruoyi_params import CST
+
+_CST = CST
 
 REDUNDANT_SYSTEM_FIELDS: frozenset[str] = frozenset(
     {
@@ -16,6 +18,7 @@ REDUNDANT_SYSTEM_FIELDS: frozenset[str] = frozenset(
         "createBy",
         "updateBy",
         "updateTime",
+        "createTime2",
         "params",
         "delFlag",
         "isDeleted",
@@ -39,6 +42,7 @@ PRICE_SENSITIVE_FIELDS: frozenset[str] = frozenset(
         "purchaseTaxRate",
         "taxRate",
         "price",
+        "amount",
         "purchaseAmount",
         "thePurchaseAmount",
         "taxPurchaseAmount",
@@ -112,8 +116,9 @@ def sanitize_value(
     mask_price: bool = True,
     mask_phone: bool = True,
     allow_fields: frozenset[str] | None = None,
+    exclude_fields: frozenset[str] | None = None,
     preserve_amount_fields: frozenset[str] | None = None,
-    max_text_len: int = 500,
+    max_text_len: int = 300,
 ) -> Any:
     """递归裁剪冗余字段、媒体内容、敏感价格与手机号。"""
     if value is None or isinstance(value, (bool, int, float)):
@@ -155,6 +160,8 @@ def sanitize_value(
                 continue
             if allow_fields is not None and key not in allow_fields:
                 continue
+            if exclude_fields is not None and key in exclude_fields:
+                continue
             if key in MEDIA_FIELDS:
                 out[key] = bool(v)
                 continue
@@ -176,6 +183,7 @@ def sanitize_value(
                 mask_price=mask_price,
                 mask_phone=mask_phone,
                 allow_fields=None,
+                exclude_fields=None,
                 preserve_amount_fields=preserve_amount_fields,
                 max_text_len=max_text_len,
             )
@@ -194,6 +202,7 @@ def sanitize_value(
                 mask_price=mask_price,
                 mask_phone=mask_phone,
                 allow_fields=allow_fields if field_name is None else None,
+                exclude_fields=exclude_fields if field_name is None else None,
                 preserve_amount_fields=preserve_amount_fields,
                 max_text_len=max_text_len,
             )
@@ -218,11 +227,13 @@ def build_list_envelope(
     mask_phone: bool = True,
     max_response_bytes: int = 65536,
     allow_fields: Iterable[str] | None = None,
+    exclude_fields: Iterable[str] | None = None,
     preserve_amount_fields: Iterable[str] | None = None,
     extra_meta: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """构造统一列表响应包，并在超出体量上限时截断 items。"""
     allow_set = frozenset(allow_fields) if allow_fields is not None else None
+    exclude_set = frozenset(exclude_fields) if exclude_fields is not None else None
     preserve_set = frozenset(preserve_amount_fields) if preserve_amount_fields is not None else None
 
     sanitized_items = [
@@ -231,6 +242,7 @@ def build_list_envelope(
             mask_price=mask_price,
             mask_phone=mask_phone,
             allow_fields=allow_set,
+            exclude_fields=exclude_set,
             preserve_amount_fields=preserve_set,
         )
         for item in items
@@ -292,11 +304,13 @@ def build_detail_envelope(
     mask_phone: bool = True,
     max_response_bytes: int = 65536,
     allow_fields: Iterable[str] | None = None,
+    exclude_fields: Iterable[str] | None = None,
     preserve_amount_fields: Iterable[str] | None = None,
     extra_meta: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """构造统一详情响应包。"""
     allow_set = frozenset(allow_fields) if allow_fields is not None else None
+    exclude_set = frozenset(exclude_fields) if exclude_fields is not None else None
     preserve_set = frozenset(preserve_amount_fields) if preserve_amount_fields is not None else None
 
     sanitized_data = sanitize_value(
@@ -304,6 +318,7 @@ def build_detail_envelope(
         mask_price=mask_price,
         mask_phone=mask_phone,
         allow_fields=allow_set,
+        exclude_fields=exclude_set,
         preserve_amount_fields=preserve_set,
     )
     meta: dict[str, Any] = {
