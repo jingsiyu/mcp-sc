@@ -1,0 +1,49 @@
+# Nginx 反向代理模板：仅暴露 /mcp 与 /health，禁止打印 Authorization 明文。
+# 若为纯内网调用，建议取消 allow/deny 注释限制来源 IP。
+
+server {
+    listen 80;
+    server_name mcp-sc.internal;
+
+    # 生产建议配置 HTTPS（443 ssl）后仅将 80 重定向至 443。
+    # access_log 使用不含 Authorization 的日志格式（默认 combined 已不含）。
+    access_log /www/wwwlogs/mcp-sc.access.log;
+    error_log  /www/wwwlogs/mcp-sc.error.log warn;
+
+    location = /health {
+        proxy_pass http://127.0.0.1:8001/health;
+        proxy_set_header Host $http_host;
+        proxy_connect_timeout 5s;
+        proxy_read_timeout 5s;
+    }
+
+    location /mcp {
+        # allow 10.0.0.0/8;
+        # allow 172.16.0.0/12;
+        # allow 192.168.0.0/16;
+        # deny all;
+
+        proxy_pass http://127.0.0.1:8001/mcp;
+        proxy_http_version 1.1;
+
+        # 必须透传真实 Host，并与 MCP_ALLOWED_HOSTS 保持一致，避免 421 Invalid Host header
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header Authorization $http_authorization;
+        proxy_set_header X-Agent-Id $http_x_agent_id;
+        proxy_set_header Connection "";
+
+        # 覆盖后端统计接口 30s 超时，并关闭缓冲以兼容 SSE 流式响应
+        proxy_connect_timeout 10s;
+        proxy_read_timeout 60s;
+        proxy_send_timeout 60s;
+        proxy_buffering off;
+        proxy_cache off;
+    }
+
+    location / {
+        return 404;
+    }
+}

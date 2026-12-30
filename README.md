@@ -94,3 +94,11 @@ $env:MCP_TRANSPORT = "stdio"
 ```powershell
 .\.venv\Scripts\python.exe -m pytest -v
 ```
+
+## 自动部署与 CI/CD（方案 A）
+
+推送到 `main` 分支后自动执行 GitHub Actions 测试门禁、纯源码打包、SSH 上传、软链原子切换、服务重启、`/health` 健康检查与失败自动回滚。
+
+- 部署与 GitHub Secrets 配置指南：[deploy/DEPLOY.md](deploy/DEPLOY.md)
+- 工作流：[ci.yml](.github/workflows/ci.yml)、[deploy.yml](.github/workflows/deploy.yml)
+- 服务端脚本与模板：[apply_release.sh](deploy/apply_release.sh)、[mcp-sc.service](deploy/mcp-sc.service)、[nginx-mcp-sc.conf.example](deploy/nginx-mcp-sc.conf.example)、[prod.env.example](deploy/prod.env.example)

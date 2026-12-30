@@ -1,0 +1,138 @@
+name: deploy
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mcp-sc-deploy
+  cancel-in-progress: false
+
+jobs:
+  check:
+    uses: ./.github/workflows/ci.yml
+
+  deploy:
+    needs: check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: 上传发布包并原子更新服务器
+        shell: bash
+        env:
+          PROD_HOST: ${{ secrets.PROD_HOST }}
+          PROD_USER: ${{ secrets.PROD_USER }}
+          PROD_PORT: ${{ secrets.PROD_PORT }}
+          PROD_SSH_PRIVATE_KEY: ${{ secrets.PROD_SSH_PRIVATE_KEY }}
+          PROD_SSH_PRIVATE_KEY_B64: ${{ secrets.PROD_SSH_PRIVATE_KEY_B64 }}
+          PROD_KNOWN_HOSTS: ${{ secrets.PROD_KNOWN_HOSTS }}
+          PROD_KNOWN_HOSTS_B64: ${{ secrets.PROD_KNOWN_HOSTS_B64 }}
+          PROD_ENV_B64: ${{ secrets.PROD_ENV_B64 }}
+          PROD_APP_DIR: ${{ secrets.PROD_APP_DIR }}
+          PROD_SERVICE_NAME: ${{ secrets.PROD_SERVICE_NAME }}
+          PROD_HEALTH_URL: ${{ secrets.PROD_HEALTH_URL }}
+          PROD_RESTART_CMD: ${{ secrets.PROD_RESTART_CMD }}
+        run: |
+          set -euo pipefail
+
+          LOCAL_TMP="$(mktemp -d)"
+          REMOTE_TMP="/tmp/mcp-sc-deploy-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          SSH_DIR="${HOME}/.ssh"
+          cleanup() {
+            rm -rf "${LOCAL_TMP}" "${SSH_DIR}/id_deploy" "${SSH_DIR}/known_hosts_mcp_sc"
+          }
+          trap cleanup EXIT
+
+          if git log -1 --format=%s | grep -qE '\[skip deploy\]'; then
+            echo "提交信息包含 [skip deploy]，跳过本次服务器发布。"
+            exit 0
+          fi
+
+          if [ -z "${PROD_HOST:-}" ] || [ -z "${PROD_USER:-}" ]; then
+            echo "::error::缺少 PROD_HOST 或 PROD_USER Secret，拒绝发布。"
+            exit 1
+          fi
+          if [ -z "${PROD_SSH_PRIVATE_KEY:-}" ] && [ -z "${PROD_SSH_PRIVATE_KEY_B64:-}" ]; then
+            echo "::error::缺少 PROD_SSH_PRIVATE_KEY 或 PROD_SSH_PRIVATE_KEY_B64 Secret，拒绝发布。"
+            exit 1
+          fi
+          if [ -z "${PROD_KNOWN_HOSTS:-}" ] && [ -z "${PROD_KNOWN_HOSTS_B64:-}" ]; then
+            echo "::error::缺少 PROD_KNOWN_HOSTS 或 PROD_KNOWN_HOSTS_B64 Secret，请配置服务器 SSH 指纹。"
+            exit 1
+          fi
+          if [ -z "${PROD_ENV_B64:-}" ]; then
+            echo "::error::缺少 PROD_ENV_B64 Secret，生产 .env 不能为空。"
+            exit 1
+          fi
+
+          SSH_PORT="${PROD_PORT:-22}"
+          APP_DIR="${PROD_APP_DIR:-/www/wwwroot/mcp-sc}"
+          SERVICE_NAME="${PROD_SERVICE_NAME:-mcp-sc}"
+          HEALTH_URL="${PROD_HEALTH_URL:-http://127.0.0.1:8001/health}"
+          STAMP="$(date -u +%Y%m%d%H%M%S)"
+          SHORT_SHA="${GITHUB_SHA:0:7}"
+
+          # 准备 SSH 密钥与服务器指纹
+          mkdir -p "${SSH_DIR}"
+          chmod 700 "${SSH_DIR}"
+          if [ -n "${PROD_SSH_PRIVATE_KEY_B64:-}" ]; then
+            printf '%s' "${PROD_SSH_PRIVATE_KEY_B64}" | base64 -d > "${SSH_DIR}/id_deploy"
+          else
+            printf '%s\n' "${PROD_SSH_PRIVATE_KEY}" > "${SSH_DIR}/id_deploy"
+          fi
+          chmod 600 "${SSH_DIR}/id_deploy"
+
+          if [ -n "${PROD_KNOWN_HOSTS_B64:-}" ]; then
+            printf '%s' "${PROD_KNOWN_HOSTS_B64}" | base64 -d > "${SSH_DIR}/known_hosts_mcp_sc"
+          else
+            printf '%s\n' "${PROD_KNOWN_HOSTS}" > "${SSH_DIR}/known_hosts_mcp_sc"
+          fi
+          chmod 600 "${SSH_DIR}/known_hosts_mcp_sc"
+
+          # 仅打包运行所需的纯源码与配置清单（不含 .git/.venv/tests/docs）
+          PKG_PATH="${LOCAL_TMP}/mcp-sc-release.tar.gz"
+          tar -czf "${PKG_PATH}" \
+            --exclude='__pycache__' \
+            --exclude='*.pyc' \
+            --exclude='*.egg-info' \
+            src pyproject.toml README.md
+          PKG_SHA="$(sha256sum "${PKG_PATH}" | awk '{print $1}')"
+
+          # 解码生产 .env（权限 600，绝不回显内容）
+          ENV_PATH="${LOCAL_TMP}/prod.env"
+          printf '%s' "${PROD_ENV_B64}" | base64 -d > "${ENV_PATH}"
+          chmod 600 "${ENV_PATH}"
+
+          SSH_OPTS=(
+            -i "${SSH_DIR}/id_deploy"
+            -p "${SSH_PORT}"
+            -o BatchMode=yes
+            -o StrictHostKeyChecking=yes
+            -o UserKnownHostsFile="${SSH_DIR}/known_hosts_mcp_sc"
+            -o ConnectTimeout=15
+          )
+          SCP_OPTS=(
+            -i "${SSH_DIR}/id_deploy"
+            -P "${SSH_PORT}"
+            -o BatchMode=yes
+            -o StrictHostKeyChecking=yes
+            -o UserKnownHostsFile="${SSH_DIR}/known_hosts_mcp_sc"
+            -o ConnectTimeout=15
+          )
+
+          echo "== 创建远端临时目录 ${REMOTE_TMP} =="
+          ssh "${SSH_OPTS[@]}" "${PROD_USER}@${PROD_HOST}" "umask 077 && mkdir -p '${REMOTE_TMP}'"
+
+          echo "== 上传发布包 (${SHORT_SHA}) 与发布脚本 =="
+          scp "${SCP_OPTS[@]}" "${PKG_PATH}" deploy/apply_release.sh "${ENV_PATH}" \
+            "${PROD_USER}@${PROD_HOST}:${REMOTE_TMP}/"
+
+          echo "== 执行服务器端原子发布 =="
+          ssh "${SSH_OPTS[@]}" "${PROD_USER}@${PROD_HOST}" \
+            "APP_DIR='${APP_DIR}' SERVICE_NAME='${SERVICE_NAME}' HEALTH_URL='${HEALTH_URL}' RESTART_CMD='${PROD_RESTART_CMD:-}' bash '${REMOTE_TMP}/apply_release.sh' '${REMOTE_TMP}/mcp-sc-release.tar.gz' '${PKG_SHA}' '${STAMP}' '${GITHUB_SHA}' '${REMOTE_TMP}/prod.env'; status=\$?; rm -rf '${REMOTE_TMP}'; exit \$status"

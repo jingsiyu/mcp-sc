@@ -1,0 +1,23 @@
+[Unit]
+Description=Supply Chain MCP Server (mcp-sc)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=www
+Group=www
+WorkingDirectory=/www/wwwroot/mcp-sc/current
+EnvironmentFile=/www/wwwroot/mcp-sc/shared/.env
+ExecStart=/www/wwwroot/mcp-sc/shared/.venv/bin/mcp-sc
+Restart=always
+RestartSec=3
+TimeoutStopSec=15
+NoNewPrivileges=true
+PrivateTmp=true
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=mcp-sc
+
+[Install]
+WantedBy=multi-user.target
