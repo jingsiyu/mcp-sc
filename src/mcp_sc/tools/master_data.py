@@ -61,7 +61,7 @@ def register_master_data_tools(registry: ToolRegistry, services: RuntimeServices
         page_size: Annotated[int, Field(description="每页条数")] = 10,
         ctx: Context | None = None,
     ) -> dict[str, Any]:
-        path = "/commodity/ingredient/list" if mode == "group" else "/report/ingredients/list"
+        path = "/commodity/ingredient/list" if mode == "group" else "/report/ingredients/listv2"
 
         async def _run(token: str, user_ctx: Any, trace_id: str) -> dict[str, Any]:
             p_num, p_size = normalize_pagination(
@@ -356,7 +356,7 @@ def register_master_data_tools(registry: ToolRegistry, services: RuntimeServices
             name="list_ingredients",
             domain=DOMAIN,
             http_method="GET",
-            upstream_paths=("/report/ingredients/list", "/commodity/ingredient/list"),
+            upstream_paths=("/report/ingredients/listv2", "/commodity/ingredient/list"),
             read_only=True,
             description=(
                 "查询食材主数据(mode='master')或分组(mode='group')，用于检索 ingredientId。"

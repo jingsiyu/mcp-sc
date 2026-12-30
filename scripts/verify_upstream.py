@@ -60,7 +60,7 @@ def build_default_targets(now_dt: datetime | None = None) -> tuple[ProbeTarget, 
 
     return (
         ProbeTarget("auth:getInfo", "/getInfo", {}, timeout=10.0),
-        ProbeTarget("list_ingredients(master)", "/report/ingredients/list", dict(page1)),
+        ProbeTarget("list_ingredients(master)", "/report/ingredients/listv2", dict(page1)),
         ProbeTarget("list_ingredients(group)", "/commodity/ingredient/list", dict(page1)),
         ProbeTarget("list_suppliers(platform)", "/supplier/list", dict(page1)),
         ProbeTarget("list_suppliers(dept)", "/supplier/dept/list", dict(page1)),

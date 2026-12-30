@@ -34,7 +34,7 @@ DOMAIN_SCHEMA_DOC = {
             "key": "master_data",
             "title": "基础主数据",
             "tools": ["list_ingredients", "list_suppliers", "list_warehouses_and_depts"],
-            "note": "食材主数据使用 /report/ingredients/list（查询字段 name），不使用已废弃的 /commodity/list。",
+            "note": "食材主数据使用 /report/ingredients/listv2（查询字段 name），不使用已废弃的 /commodity/list。",
         },
         {
             "key": "procurement",

@@ -87,7 +87,7 @@ async def test_calibrated_query_params_sent_upstream() -> None:
             json={"code": 200, "user": {"userName": "buyer_cal", "deptId": 1}, "roles": []},
         )
     )
-    ing_route = respx.get(url__startswith=f"{BASE_URL}/report/ingredients/list").mock(
+    ing_route = respx.get(url__startswith=f"{BASE_URL}/report/ingredients/listv2").mock(
         return_value=httpx.Response(200, json={"code": 200, "rows": [], "total": 0})
     )
     sup_route = respx.get(url__startswith=f"{BASE_URL}/supplier/list").mock(
@@ -307,7 +307,7 @@ async def test_probe_script_generates_report_without_secret_token() -> None:
             200, json={"code": 200, "user": {"userName": "probe_user", "deptId": 10}}
         )
     )
-    respx.get(url__startswith=f"{BASE_URL}/report/ingredients/list").mock(
+    respx.get(url__startswith=f"{BASE_URL}/report/ingredients/listv2").mock(
         return_value=httpx.Response(
             200,
             json={
@@ -319,7 +319,7 @@ async def test_probe_script_generates_report_without_secret_token() -> None:
     )
     targets = (
         mod.ProbeTarget("auth:getInfo", "/getInfo", {}),
-        mod.ProbeTarget("list_ingredients", "/report/ingredients/list", {"pageNum": 1, "pageSize": 1}),
+        mod.ProbeTarget("list_ingredients", "/report/ingredients/listv2", {"pageNum": 1, "pageSize": 1}),
         mod.ProbeTarget("blocked_delete", "/in-store/delete/1", {}),
     )
     results = await mod.probe_targets(BASE_URL, SECRET_TOKEN, targets=targets)
@@ -615,7 +615,7 @@ async def test_auth_singleflight_and_timeout_retry_policy() -> None:
         )
 
     respx.get(f"{BASE_URL}/getInfo").mock(side_effect=_slow_info)
-    ing_route = respx.get(url__startswith=f"{BASE_URL}/report/ingredients/list").mock(
+    ing_route = respx.get(url__startswith=f"{BASE_URL}/report/ingredients/listv2").mock(
         return_value=httpx.Response(200, json={"code": 200, "rows": [], "total": 0})
     )
 
@@ -661,7 +661,7 @@ def test_master_data_hot_cache_isolation_and_dict_projection() -> None:
     sup_route = respx.get(url__startswith=f"{BASE_URL}/supplier/dept/list").mock(
         return_value=httpx.Response(200, json={"code": 200, "data": [{"id": "S1", "name": "绿源"}]})
     )
-    ing_route = respx.get(url__startswith=f"{BASE_URL}/report/ingredients/list").mock(
+    ing_route = respx.get(url__startswith=f"{BASE_URL}/report/ingredients/listv2").mock(
         return_value=httpx.Response(200, json={"code": 200, "rows": [{"id": "I1", "name": "土豆"}], "total": 1})
     )
     respx.get(f"{BASE_URL}/system/dict/data/type/purchase_order_status").mock(
@@ -754,7 +754,7 @@ async def test_summary_and_full_detail_level_share_cache() -> None:
             json={"code": 200, "user": {"userName": "lvl_user", "deptId": 1}, "roles": []},
         )
     )
-    ing_route = respx.get(url__startswith=f"{BASE_URL}/report/ingredients/list").mock(
+    ing_route = respx.get(url__startswith=f"{BASE_URL}/report/ingredients/listv2").mock(
         return_value=httpx.Response(
             200,
             json={

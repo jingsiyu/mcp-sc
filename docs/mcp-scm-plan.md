@@ -85,7 +85,7 @@
 | 项 | Gemini 原说法 | 修正 |
 |---|---|---|
 | 接口数量 | “1,926 个接口” | 实为 1,925 处请求定义、1,373 个去重 URL；文档中区分“请求定义数/去重端点数” |
-| 食材主数据 | `list_commodities` → `GET /commodity/list` | **错误**：`api/system/commodity.js` 的 `/commodity/list` 在前端无任何页面引用，系遗留接口；食材主数据应为 `/report/ingredients/list`（`api/report/ingredients.js`），食材分组 `/commodity/ingredient/list`。首批工具改用确认后的食材接口 |
+| 食材主数据 | `list_commodities` → `GET /commodity/list` | **错误**：`api/system/commodity.js` 的 `/commodity/list` 在前端无任何页面引用，系遗留接口；食材主数据应为 `/report/ingredients/listv2`（`api/report/ingredients.js`），食材分组 `/commodity/ingredient/list`。首批工具改用确认后的食材接口 |
 | 零星采购 | 一期 16 个工具未覆盖 | 系统存在两套采购模型（大宗集采 / 零星采购），工具必须显式命名区分，见 5.1 |
 | 写操作 | `addPurchasePlan` 草稿视为“低风险写”，客户端带 idempotencyKey | 草稿也会落库；后端目前无幂等键支持。统一 `prepare`（不落库）→ `confirm`（落库）两阶段，见第 7 节 |
 | 结算口径 | 只列 `/settlement/findByPage` | 系统至少有 4 套“结算/核算”：对账单 `/settlement/*`、采购核算 `/purchase/accounting/*`(v2)、成本预估 `/purchase/cost/*`、销售核算 `/commodity/saleAccount/*`+发票。工具描述必须写明口径，后三套列入二期范围决策 |
@@ -210,7 +210,7 @@
 
 | # | 域 | 推荐 MCP Tool | 封装的真实后端接口 | 典型 Agent 场景 | 复核备注 |
 |---|---|---|---|---|---|
-| 1 | 主数据 | `list_ingredients` | `GET /report/ingredients/list`（食材主数据）；分组 `GET /commodity/ingredient/list` | 按名称/分类搜食材编码 | ⚠️ 用此接口，**不要**用 `/commodity/list`（遗留接口，无页面引用） |
+| 1 | 主数据 | `list_ingredients` | `GET /report/ingredients/listv2`（食材主数据）；分组 `GET /commodity/ingredient/list` | 按名称/分类搜食材编码 | ⚠️ 用此接口，**不要**用 `/commodity/list`（遗留接口，无页面引用） |
 | 2 | 主数据 | `list_suppliers` | `GET /supplier/list`、`GET /supplier/detail/{id}`、`GET /supplier/dept/list` | 查供应商状态、资质与关联项目 | 联系方式脱敏 |
 | 3 | 主数据 | `list_warehouses_and_depts` | `GET /store/allStoreList`（`api/commodity/store.js:618`）、`GET /report/form/purchase/getDeptSearchList`、`GET /store/list` | 获取仓库/项目/学校/餐厅编码，作为其他工具入参 | — |
 | 4 | 采购计划 | `search_purchase_plans` | `GET /commodity/purchasePlan/list` | 查采购计划执行进度 | — |
@@ -405,7 +405,7 @@ D:\workspace\demo\mcp-sc\
 | 1 | 实现语言：Python（FastMCP）为推荐；是否要求 Java（Spring Boot 3 + Spring AI） | 工程结构 | 待确认 |
 | 2 | 首期测试环境地址与 token 获取方式（`zhtctest.ectas.com.cn/prod-api` vs `tc.gromeal.cn/prod-api`；Header 透传 vs 配置测试 token） | Step 0 | 待确认 |
 | 3 | 首批范围是否按本表 16 个只读工具 + 2 个 Resource；是否一期包含零星采购只读工具 | 工具清单 | 待确认 |
-| 4 | 食材主数据以 `/report/ingredients/list` 为准是否成立（`/commodity/list` 确认废弃） | 工具 #1 | 待后端确认 |
+| 4 | 食材主数据以 `/report/ingredients/listv2` 为准是否成立（`/commodity/list` 确认废弃） | 工具 #1 | 待后端确认 |
 | 5 | 权限点 ↔ 工具映射表；Agent 专用角色与菜单权限字符清单 | 工具裁剪 | 待后端提供 |
 | 6 | 敏感字段清单与脱敏责任（后端脱敏 or MCP 层裁剪） | 安全 | 待确认 |
 | 7 | 写接口是否支持 `Idempotency-Key`；不支持时是否接受 MCP 层幂等 + 两阶段确认 | Phase 2 | 待确认 |
@@ -434,7 +434,7 @@ D:\workspace\demo\mcp-sc\
 | 对账/结算账单 | `GET /settlement/findByPage`、`GET /settlement/list` | `GET /settlement/detail/total`、`GET /settlement/getInfo` |
 | 供应商 | `GET /supplier/list`、`GET /supplier/dept/list` | `GET /supplier/detail/{id}` |
 | 仓库 / 项目 | `GET /store/allStoreList`、`GET /report/form/purchase/getDeptSearchList` | — |
-| 食材主数据 | `GET /report/ingredients/list`、`GET /commodity/ingredient/list` | — |
+| 食材主数据 | `GET /report/ingredients/listv2`、`GET /commodity/ingredient/list` | — |
 | 采购统计 | `GET /commodity/purchaseStatistics/{ingredientPurchase\|supplierPurchase\|deptPurchase\|ingredientPurchaseDay\|...}` | — |
 | 采销汇总 / 明细 | `GET /report/form/purchase/getSummarizingList`、`getSellSummarizingList`、`getList` | — |
 | 审批/流程进度 | `GET /commodity/flow/query`、`GET /oa/myTask/todoTaskList` | — |
@@ -450,8 +450,8 @@ D:\workspace\demo\mcp-sc\
 | `tansParams` 嵌套参数编码 | ✅ 属实（`src/utils/ruoyi.js:269`） |
 | `/store/allStoreList`、权限字符、字典接口 | ✅ 存在 |
 | 600s 超时、多环境配置 | ✅ 属实 |
-| `list_commodities` → `/commodity/list` | ❌ 修正为 `/report/ingredients/list`（前者无页面引用） |
+| `list_commodities` → `/commodity/list` | ❌ 修正为 `/report/ingredients/listv2`（前者无页面引用） |
 | 工具清单缺少零星采购 | ⚠️ 补齐命名区分与 `minor_` 前缀约定（已新增 `search_minor_purchase_orders` 与 `get_approval_progress`，共 18 个只读工具） |
 | 写操作 `idempotencyKey` | ⚠️ 后端未声明支持，补齐两阶段 `prepare/confirm` 方案 |
-| 前端 `.vue` 页面真实入参核对（2026-12-29） | ⚠️ 发现 4 处关键差异并已同步校准：① `purchasePlan/list` 对应前端 `purchaseOrder/index.vue`（采购单，`purchase_plan_status`），`purchaseOrder/list` 对应 `procurementPlan/index.vue`（采购计划，`purchase_order_status`），存在历史前后端命名交叉；② 食材 `/report/ingredients/list` 与供应商 `/supplier/list` 的名称过滤字段均为 `name`（而非 `ingredientName`/`supplierName`）；③ 配送、验收、出入库、调拨、结算使用 `startDate`/`endDate`；④ 采购统计使用 `deliveryStartDate`/`deliveryEndDate`，采销分析支持 `searchDate`（`YYYY-MM`/`YYYY-MM-DD`） |
+| 前端 `.vue` 页面真实入参核对（2026-12-29） | ⚠️ 发现 4 处关键差异并已同步校准：① `purchasePlan/list` 对应前端 `purchaseOrder/index.vue`（采购单，`purchase_plan_status`），`purchaseOrder/list` 对应 `procurementPlan/index.vue`（采购计划，`purchase_order_status`），存在历史前后端命名交叉；② 食材 `/report/ingredients/listv2` 与供应商 `/supplier/list` 的名称过滤字段均为 `name`（而非 `ingredientName`/`supplierName`）；③ 配送、验收、出入库、调拨、结算使用 `startDate`/`endDate`；④ 采购统计使用 `deliveryStartDate`/`deliveryEndDate`，采销分析支持 `searchDate`（`YYYY-MM`/`YYYY-MM-DD`） |
 | 真实后端 Step 0 实测收口（2026-12-30，`tc.gromeal.cn`） | ✅ **23 / 24** 接口返回 `200 OK`；完成 3 处收口修复：① 唯一报错 `/store-allot/findByPage`（表 `g_store_allot` 不存在）已从工具和探针移除并封禁 `/store-allot` 前缀，调拨统一走 `/store/transfer/findByPage`；② `query_purchase_statistics` 兼容解包 `data: { page, summary }`；③ `PRICE_SENSITIVE_FIELDS` 补齐 `thePurchaseRealAmount`、`purchaseTotalAmount`、`avgPrice`，`search_delivery_plans(view='supplier')` 透出脱敏后的 `summary` |
