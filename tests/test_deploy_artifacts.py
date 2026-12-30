@@ -52,6 +52,8 @@ def test_workflows_have_required_sections() -> None:
     assert "--force-reinstall" in script
     assert "--no-cache-dir" in script
     assert "build_sha" in script
+    assert 'HEALTH_BODY="${body}"' in script
+    assert "json.load(sys.stdin)" not in script
 
 
 def test_prod_env_example_validates_strict_prod_settings() -> None:

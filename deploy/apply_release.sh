@@ -240,12 +240,13 @@ check_health_once() {
     py="$(command -v python3)"
   fi
   local result
-  if result="$(printf '%s' "${body}" | "${py}" - "${expected_sha}" <<'PY'
+  if result="$(HEALTH_BODY="${body}" "${py}" - "${expected_sha}" <<'PY'
 import json
+import os
 import sys
 
 expected = (sys.argv[1] if len(sys.argv) > 1 else "").strip()
-data = json.load(sys.stdin)
+data = json.loads(os.environ.get("HEALTH_BODY", ""))
 status = data.get("status")
 tool_count = int(data.get("tool_count") or 0)
 actual_sha = str(data.get("build_sha") or "").strip()
