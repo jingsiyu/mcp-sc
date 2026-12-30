@@ -93,6 +93,7 @@ def test_http_health_tools_prompts_and_auth_passthrough(
         assert h.status_code == 200
         hdata = h.json()
         assert hdata["status"] == "ok"
+        assert isinstance(hdata["build_sha"], str) and hdata["build_sha"]
         assert hdata["scm_env"] == "dev"
         assert hdata["tool_count"] == 18
         assert hdata["prompt_count"] == 3

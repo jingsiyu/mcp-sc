@@ -35,6 +35,7 @@ jobs:
           PROD_KNOWN_HOSTS_B64: ${{ secrets.PROD_KNOWN_HOSTS_B64 }}
           PROD_ENV_B64: ${{ secrets.PROD_ENV_B64 }}
           PROD_APP_DIR: ${{ secrets.PROD_APP_DIR }}
+          PROD_RUN_USER: ${{ secrets.PROD_RUN_USER }}
           PROD_SERVICE_NAME: ${{ secrets.PROD_SERVICE_NAME }}
           PROD_HEALTH_URL: ${{ secrets.PROD_HEALTH_URL }}
           PROD_RESTART_CMD: ${{ secrets.PROD_RESTART_CMD }}
@@ -95,9 +96,15 @@ jobs:
           fi
           chmod 600 "${SSH_DIR}/known_hosts_mcp_sc"
 
-          # 仅打包运行所需的纯源码与配置清单（不含 .git/.venv/tests/docs）
+          # 仅打包运行所需的纯源码与配置清单（不含 .git/.venv/tests/docs），在临时目录注入 BUILD_SHA
+          STAGE_DIR="${LOCAL_TMP}/stage"
+          mkdir -p "${STAGE_DIR}"
+          cp -r src pyproject.toml README.md "${STAGE_DIR}/"
+          printf '"""构建版本元数据（发布打包阶段由 CI 覆盖写入实际 Git SHA）。"""\n\nBUILD_SHA = "%s"\n' "${GITHUB_SHA}" \
+            > "${STAGE_DIR}/src/mcp_sc/_build_info.py"
           PKG_PATH="${LOCAL_TMP}/mcp-sc-release.tar.gz"
           tar -czf "${PKG_PATH}" \
+            -C "${STAGE_DIR}" \
             --exclude='__pycache__' \
             --exclude='*.pyc' \
             --exclude='*.egg-info' \
@@ -135,4 +142,4 @@ jobs:
 
           echo "== 执行服务器端原子发布 =="
           ssh "${SSH_OPTS[@]}" "${PROD_USER}@${PROD_HOST}" \
-            "APP_DIR='${APP_DIR}' SERVICE_NAME='${SERVICE_NAME}' HEALTH_URL='${HEALTH_URL}' RESTART_CMD='${PROD_RESTART_CMD:-}' bash '${REMOTE_TMP}/apply_release.sh' '${REMOTE_TMP}/mcp-sc-release.tar.gz' '${PKG_SHA}' '${STAMP}' '${GITHUB_SHA}' '${REMOTE_TMP}/prod.env'; status=\$?; rm -rf '${REMOTE_TMP}'; exit \$status"
+            "APP_DIR='${APP_DIR}' RUN_USER='${PROD_RUN_USER:-}' SERVICE_NAME='${SERVICE_NAME}' HEALTH_URL='${HEALTH_URL}' RESTART_CMD='${PROD_RESTART_CMD:-}' bash '${REMOTE_TMP}/apply_release.sh' '${REMOTE_TMP}/mcp-sc-release.tar.gz' '${PKG_SHA}' '${STAMP}' '${GITHUB_SHA}' '${REMOTE_TMP}/prod.env'; status=\$?; rm -rf '${REMOTE_TMP}'; exit \$status"

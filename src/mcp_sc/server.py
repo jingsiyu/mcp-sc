@@ -15,6 +15,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 
 from mcp_sc import __version__
+from mcp_sc._build_info import BUILD_SHA
 from mcp_sc.client.http_client import SupplyChainClient
 from mcp_sc.config import Settings
 from mcp_sc.middleware.audit import AuditLogger
@@ -107,6 +108,7 @@ def create_mcp_server(
             {
                 "status": "ok",
                 "version": __version__,
+                "build_sha": BUILD_SHA,
                 "scm_env": cfg.scm_env,
                 "scm_base_url": cfg.scm_base_url,
                 "auth_mode": cfg.scm_auth_mode,
