@@ -39,6 +39,10 @@ def test_workflows_have_required_sections() -> None:
     assert "StrictHostKeyChecking=yes" in deploy
     assert "apply_release.sh" in deploy
 
+    script = (ROOT / "deploy/apply_release.sh").read_text(encoding="utf-8")
+    assert "ensure_build_backend" in script
+    assert "setuptools.build_meta" in script
+
 
 def test_prod_env_example_validates_strict_prod_settings() -> None:
     env_path = ROOT / "deploy/prod.env.example"

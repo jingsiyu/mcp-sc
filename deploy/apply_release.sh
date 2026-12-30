@@ -30,6 +30,13 @@ log()  { printf '[mcp-sc-deploy] %s\n' "$*"; }
 warn() { printf '[mcp-sc-deploy][WARN] %s\n' "$*" >&2; }
 die()  { printf '[mcp-sc-deploy][FAIL] %s\n' "$*" >&2; exit 1; }
 
+ensure_build_backend() {
+  if ! "${VENV_DIR}/bin/python" -c "import setuptools.build_meta" >/dev/null 2>&1; then
+    log "共享虚拟环境缺少 setuptools 构建后端，自动补装..."
+    "${VENV_DIR}/bin/python" -m pip install --disable-pip-version-check "setuptools>=68.0"
+  fi
+}
+
 detect_python() {
   if [ -n "${PYTHON_BIN}" ]; then
     [ -x "${PYTHON_BIN}" ] || die "PYTHON_BIN 不可执行：${PYTHON_BIN}"
@@ -110,6 +117,7 @@ rollback_to_prev() {
   fi
   warn "开始自动回滚至 ${PREV_RELEASE}..."
   ln -sfn "${PREV_RELEASE}" "${CURRENT_LINK}"
+  ensure_build_backend || true
   "${VENV_DIR}/bin/python" -m pip install --no-deps --no-build-isolation --disable-pip-version-check "${PREV_RELEASE}" >/dev/null 2>&1 || true
   restart_service || true
   if wait_healthy; then
@@ -183,6 +191,7 @@ if [ "${1:-}" = "--rollback" ]; then
   [ -n "${TARGET_DIR}" ] && [ -d "${TARGET_DIR}" ] || die "未找到可回滚的历史版本目录。"
   log "手动回滚到：${TARGET_DIR}"
   ln -sfn "${TARGET_DIR}" "${CURRENT_LINK}"
+  ensure_build_backend
   "${VENV_DIR}/bin/python" -m pip install --no-deps --no-build-isolation --disable-pip-version-check "${TARGET_DIR}" >/dev/null
   restart_service
   wait_healthy || die "回滚后健康检查未通过！"
@@ -216,7 +225,7 @@ if [ ! -x "${VENV_DIR}/bin/python" ]; then
   BASE_PY="$(detect_python)"
   log "首次初始化虚拟环境：${VENV_DIR}（基于 ${BASE_PY}）"
   "${BASE_PY}" -m venv "${VENV_DIR}"
-  "${VENV_DIR}/bin/python" -m pip install --upgrade pip --disable-pip-version-check
+  "${VENV_DIR}/bin/python" -m pip install --upgrade pip "setuptools>=68.0" --disable-pip-version-check
 fi
 
 # 安装或增量更新项目依赖
@@ -228,10 +237,12 @@ fi
 
 if [ "${NEW_DEPS_SHA}" = "${OLD_DEPS_SHA}" ]; then
   log "依赖清单未变化，仅更新 mcp-sc 源码包（跳过重复下载依赖）"
+  ensure_build_backend
   "${VENV_DIR}/bin/python" -m pip install --no-deps --no-build-isolation --disable-pip-version-check "${RELEASE_DIR}"
 else
   log "检测到 pyproject.toml 变更，执行完整依赖安装"
   "${VENV_DIR}/bin/python" -m pip install --disable-pip-version-check "${RELEASE_DIR}"
+  ensure_build_backend
   printf '%s' "${NEW_DEPS_SHA}" > "${DEPS_STAMP}"
 fi
 
